@@ -1,6 +1,12 @@
 from nltk.tokenize import word_tokenize
 import nltk
-nltk.download('punkt')
+nltk_downloads = ['punkt', 'punkt_tab']
+try:
+    for _pkg in nltk_downloads:
+        nltk.download(_pkg)
+except Exception:
+    # ignore download errors; runtime may still succeed if resources are available
+    pass
 
 from pathlib import Path
 import librosa
@@ -27,6 +33,16 @@ from .phoneme import PhonemeConverterFactory
 from .text_utils import TextCleaner
 from .Utils.PLBERT.util import load_plbert
 from .Modules.diffusion.sampler import DiffusionSampler, ADPM2Sampler, KarrasSchedule
+
+
+# Helper: use torch.load with weights_only=False when available (PyTorch >=2.6)
+# Fall back to calling torch.load without weights_only when not supported.
+def _safe_torch_load(path, **kwargs):
+    try:
+        kw = {**kwargs, 'weights_only': False}
+        return torch.load(path, **kw)
+    except TypeError:
+        return torch.load(path, **kwargs)
 
 
 LIBRI_TTS_CHECKPOINT_URL = "https://huggingface.co/yl4579/StyleTTS2-LibriTTS/resolve/main/Models/LibriTTS/epochs_2nd_00020.pth"
@@ -100,31 +116,51 @@ class StyleTTS2:
             config_path = cached_path(LIBRI_TTS_CONFIG_URL)
 
         self.config = yaml.safe_load(open(config_path))
+        # resolve config-relative paths
+        config_dir = Path(config_path).resolve().parent
+        package_root = Path(__file__).resolve().parent
+
+        def _resolve_config_path(p):
+            if not p:
+                return False
+            try:
+                pp = Path(p)
+            except Exception:
+                return p
+            if pp.exists():
+                return str(pp)
+            candidate = config_dir / p
+            if candidate.exists():
+                return str(candidate)
+            candidate2 = package_root / p
+            if candidate2.exists():
+                return str(candidate2)
+            return str(p)
 
         # load pretrained ASR model
-        ASR_config = self.config.get('ASR_config', False)
+        ASR_config = _resolve_config_path(self.config.get('ASR_config', False))
         if not ASR_config or not Path(ASR_config).exists():
             print("Invalid ASR config path. Loading default config...")
             ASR_config = cached_path(ASR_CONFIG_URL)
-        ASR_path = self.config.get('ASR_path', False)
+        ASR_path = _resolve_config_path(self.config.get('ASR_path', False))
         if not ASR_path or not Path(ASR_path).exists():
             print("Invalid ASR model checkpoint path. Loading default model...")
             ASR_path = cached_path(ASR_CHECKPOINT_URL)
         text_aligner = models.load_ASR_models(ASR_path, ASR_config)
 
         # load pretrained F0 model
-        F0_path = self.config.get('F0_path', False)
+        F0_path = _resolve_config_path(self.config.get('F0_path', False))
         if not F0_path or not Path(F0_path).exists():
             print("Invalid F0 model path. Loading default model...")
             F0_path = cached_path(F0_CHECKPOINT_URL)
         pitch_extractor = models.load_F0_models(F0_path)
 
         # load BERT model
-        BERT_config = self.config.get('PLBERT_config', False)
+        BERT_config = _resolve_config_path(self.config.get('PLBERT_config', False))
         if not BERT_config or not Path(BERT_config).exists():
             print("Invalid BERT config path. Loading default config...")
             BERT_config = cached_path(BERT_CONFIG_URL)
-        BERT_path = self.config.get('PLBERT_path', False)
+        BERT_path = _resolve_config_path(self.config.get('PLBERT_path', False))
         if not BERT_path or not Path(BERT_path).exists():
             print("Invalid BERT model checkpoint path. Loading default model...")
             BERT_path = cached_path(BERT_CHECKPOINT_URL)
@@ -135,7 +171,7 @@ class StyleTTS2:
         _ = [model[key].eval() for key in model]
         _ = [model[key].to(self.device) for key in model]
 
-        params_whole = torch.load(model_path, map_location='cpu')
+        params_whole = _safe_torch_load(model_path, map_location='cpu')
         params = params_whole['net']
 
         for key in model:
